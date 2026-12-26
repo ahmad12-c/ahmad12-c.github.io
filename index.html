@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>:root{color-scheme:light;padding:env(safe-area-inset-top,0px) 0 env(safe-area-inset-bottom,0px)}body{margin:0;font:14px system-ui,sans-serif}img{max-width:100%}[hidden]{display:none!important}</style>
+<title>Araignée grimpeuse</title>
+<meta name="claude:search" content="Jeu 3D dans une ville de tours vitrées où l'on contrôle une araignée robot blanche à tête rouge. Elle marche au sol, grimpe les murs et les toits, saute et se balance avec des toiles. Style jeu Roblox.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@600;900&display=swap">
+<style>
+  /* scène plein écran, commandes dans les coins ; un seul thème : ciel bleu */
+  :root{--sky:#0b4fd6;--ink:#05070d;--paper:#fff;--red:#e0243a;color-scheme:dark}
+  html,body{height:100%;margin:0;overflow:hidden;background:var(--sky);color:var(--paper);font-family:Figtree,system-ui,sans-serif}
+  body{padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+  .t{font-weight:900;text-shadow:-2px -2px 0 var(--ink),2px -2px 0 var(--ink),-2px 2px 0 var(--ink),2px 2px 0 var(--ink),0 3px 0 var(--ink)}
+  .hud{position:fixed;left:0;right:0;top:0;padding:calc(env(safe-area-inset-top,0px) + 14px) 16px 0;text-align:center;pointer-events:none}
+  #alt{font-size:clamp(40px,12vw,64px);line-height:1;font-variant-numeric:tabular-nums}
+  #info{font-size:15px;margin-top:6px}
+  #msg{position:fixed;left:0;right:0;bottom:calc(env(safe-area-inset-bottom,0px) + 250px);text-align:center;font-size:clamp(20px,6vw,30px);padding:0 16px;pointer-events:none;text-wrap:balance}
+  button{position:fixed;font:900 18px Figtree,system-ui,sans-serif;border:3px solid var(--ink);border-radius:999px;cursor:pointer;touch-action:none;user-select:none;-webkit-user-select:none}
+  button:focus-visible{outline:3px solid var(--paper);outline-offset:3px}
+  #jump{right:calc(env(safe-area-inset-right,0px) + 20px);bottom:calc(env(safe-area-inset-bottom,0px) + 24px);width:84px;height:84px;background:var(--red);color:var(--paper)}
+  #web{right:calc(env(safe-area-inset-right,0px) + 20px);bottom:calc(env(safe-area-inset-bottom,0px) + 122px);width:104px;height:104px;background:var(--paper);color:var(--ink)}
+  #stick{position:fixed;width:110px;height:110px;margin:-55px 0 0 -55px;border:3px solid var(--paper);border-radius:50%;pointer-events:none;opacity:.8}
+  #knob{position:absolute;left:32px;top:32px;width:40px;height:40px;border-radius:50%;background:var(--paper)}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="Jeu : araignée robot dans une ville"></canvas>
+<div class="hud"><div id="alt" class="t">0 m</div><div id="info" class="t">Au sol</div></div>
+<div id="msg" class="t" aria-live="polite">Glisse à gauche pour marcher.<br>Maintiens TOILE pour te balancer,<br>lâche pour t'envoler.</div>
+<div id="stick" hidden><div id="knob"></div></div>
+<button id="jump">SAUT</button>
+<button id="web">TOILE</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(()=>{
+const $=id=>document.getElementById(id);
+if(!window.THREE){$('msg').textContent="La 3D n'a pas pu se charger. Recharge la page.";return}
+const T=THREE, V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
+let renderer;
+try{renderer=new T.WebGLRenderer({canvas:$('c'),antialias:true})}catch(e){$('msg').textContent="Ton appareil n'affiche pas la 3D (WebGL).";return}
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFSoftShadowMap;
+const scene=new T.Scene(), cam=new T.PerspectiveCamera(58,1,.1,2000);
+
+/* ciel */
+const sky=new T.Mesh(new T.SphereGeometry(900,32,16),new T.ShaderMaterial({side:T.BackSide,depthWrite:false,
+  vertexShader:'varying vec3 p;void main(){p=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
+  fragmentShader:'varying vec3 p;void main(){float h=clamp(normalize(p).y,0.,1.);vec3 a=vec3(.35,.72,.98),b=vec3(0.,.38,.9),c=vec3(0.,.19,.68);gl_FragColor=vec4(h<.35?mix(a,b,h/.35):mix(b,c,(h-.35)/.65),1.);}'}));
+scene.add(sky);
+scene.add(new T.HemisphereLight(0xcfe4ff,0x35507a,.75));
+const sun=new T.DirectionalLight(0xffffff,.75);
+sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);sun.shadow.bias=-.0006;
+Object.assign(sun.shadow.camera,{left:-20,right:20,top:20,bottom:-20,near:1,far:90});
+scene.add(sun,sun.target);
+
+/* ville : tours de verre bleu à quadrillage blanc */
+const LIFT=.85, S=.7, LIMIT=125;
+const white=new T.MeshStandardMaterial({color:0xeef3fb,roughness:.5});
+const glasses=[0x1558bd,0x1a66cc,0x0f4aa6,0x2a74d0].map(c=>new T.MeshStandardMaterial({color:c,roughness:.3,metalness:.15}));
+const unit=new T.BoxGeometry(1,1,1), B=[], bars=[];
+let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+for(let i=-4;i<4;i++)for(let j=-4;j<4;j++){
+  const tall=i===0&&j===-2;
+  const b={x:i*28+14,z:j*28+14,hw:tall?7:5+rnd()*3,hd:tall?7:5+rnd()*3,h:tall?108:12+Math.floor(rnd()*rnd()*18)*3};
+  B.push(b);
+  const m=new T.Mesh(unit,glasses[B.length%4]);m.scale.set(b.hw*2-.3,b.h,b.hd*2-.3);m.position.set(b.x,b.h/2,b.z);m.castShadow=m.receiveShadow=true;scene.add(m);
+  for(const s of[-1,1]){
+    const nx=Math.round(b.hw*2/2.6), nz=Math.round(b.hd*2/2.6);
+    for(let k=0;k<=nx;k++)bars.push([b.x-b.hw+k*b.hw*2/nx,b.h/2,b.z+s*(b.hd-.08),.18,b.h,.16]);
+    for(let k=0;k<=nz;k++)bars.push([b.x+s*(b.hw-.08),b.h/2,b.z-b.hd+k*b.hd*2/nz,.16,b.h,.18]);
+    for(let y=3;y<=b.h;y+=3){bars.push([b.x,y,b.z+s*(b.hd-.08),b.hw*2+.1,.18,.18]);bars.push([b.x+s*(b.hw-.08),y,b.z,.18,.18,b.hd*2+.1])}
+  }
+  bars.push([b.x,b.h+.02,b.z,b.hw*1.2,.1,b.hd*1.2]);
+}
+/* sol, trottoirs et lignes de route */
+const ground=new T.Mesh(new T.PlaneGeometry(1600,1600),new T.MeshStandardMaterial({color:0x47576f}));
+ground.rotation.x=-Math.PI/2;ground.receiveShadow=true;scene.add(ground);
+for(const b of B){const m=new T.Mesh(unit,new T.MeshStandardMaterial({color:0x9fb0c8}));m.scale.set(b.hw*2+2.4,.06,b.hd*2+2.4);m.position.set(b.x,.03,b.z);m.receiveShadow=true;scene.add(m)}
+for(let i=-4;i<=4;i++)for(let k=-112;k<=112;k+=6){bars.push([i*28,.04,k,.25,.04,2.6]);bars.push([k,.04,i*28,2.6,.04,.25])}
+const inst=new T.InstancedMesh(unit,white,bars.length), dummy=new T.Object3D();
+bars.forEach(([x,y,z,w,h,d],i)=>{dummy.position.set(x,y,z);dummy.scale.set(w,h,d);dummy.updateMatrix();inst.setMatrixAt(i,dummy.matrix)});
+inst.receiveShadow=true;inst.frustumCulled=false;scene.add(inst);
+
+/* araignée */
+const spider=new T.Group();spider.scale.setScalar(S);scene.add(spider);
+const shell=new T.MeshStandardMaterial({color:0xf4f6fa,roughness:.35});
+const grey=new T.MeshStandardMaterial({color:0xaab4c4,roughness:.4,metalness:.4});
+function mesh(g,m,parent=spider){const o=new T.Mesh(g,m);o.castShadow=true;parent.add(o);return o}
+const body=mesh(new T.SphereGeometry(1,40,28),shell);body.scale.set(1.15,.86,.85);
+function headTexture(){
+  const c=document.createElement('canvas');c.width=1024;c.height=512;const g=c.getContext('2d');
+  g.fillStyle='#3a0710';g.fillRect(0,0,1024,512);
+  const x=256;g.lineCap='round';
+  g.shadowColor='#ff2740';g.shadowBlur=24;g.strokeStyle=g.fillStyle='#e8293f';
+  g.lineWidth=26;g.beginPath();g.moveTo(x,40);g.lineTo(x,270);g.moveTo(x-150,135);g.lineTo(x+150,135);g.stroke();
+  g.beginPath();g.arc(x,385,100,Math.PI,0);g.lineTo(x+55,385);g.arc(x,385,55,0,Math.PI,true);g.closePath();g.fill();
+  for(const s of[-1,1]){g.beginPath();g.arc(x+s*108,325,32,0,7);g.fill()}
+  return new T.CanvasTexture(c);
+}
+const head=mesh(new T.SphereGeometry(.82,48,32),new T.MeshStandardMaterial({map:headTexture(),roughness:.08,metalness:.25,emissive:0x2a0308}));
+head.position.set(0,.78,.62);head.rotation.x=.12;
+const shine=mesh(new T.SphereGeometry(.09,12,8),new T.MeshBasicMaterial({color:0xffffff}));shine.position.set(.34,1.34,1.14);shine.scale.set(1.5,.8,.5);
+for(const [r,y,z] of[[.76,.38,.42],[.82,.18,.32]]){const q=mesh(new T.TorusGeometry(r,.085,12,48),r<.8?shell:grey);q.position.set(0,y,z);q.rotation.x=-(Math.PI/2-.3)}
+
+const cyl=new T.CylinderGeometry(1,1,1,8), ball=new T.SphereGeometry(1,12,10), Y=V(0,1,0);
+const legs=[];
+[[2.2,2.5],[3.1,1.15],[3.1,-.7],[2.0,-3.0]].forEach(([x,y],i)=>{for(const s of[-1,1]){
+  legs.push({fx:x*s,fy:y,hip:V(.85*s,.4-i*.3,0),phase:((i+(s>0?1:0))%2)*Math.PI,
+    a:mesh(cyl,shell,scene),b:mesh(cyl,shell,scene),k:mesh(ball,shell,scene),h:mesh(ball,grey,scene),f:mesh(ball,grey,scene)});
+}});
+function bone(m,a,b,r){const d=b.clone().sub(a),l=d.length();m.position.copy(a).addScaledVector(d,.5);m.scale.set(r,l,r);m.quaternion.setFromUnitVectors(Y,d.divideScalar(l))}
+
+/* toile */
+const silk=new T.MeshBasicMaterial({color:0xffffff});
+const thread=new T.Mesh(cyl,silk), splat=new T.Mesh(ball,silk);
+thread.visible=splat.visible=false;thread.frustumCulled=false;scene.add(thread,splat);
+
+/* commandes : moitié gauche = marcher, moitié droite = tourner la caméra */
+const keys={};let joy={x:0,y:0},origin=null,pid=null,lookId=null,lx=0,ly=0,dragT=0;
+const cv=$('c');
+cv.addEventListener('pointerdown',e=>{
+  if(e.clientX<innerWidth*.55&&pid===null){pid=e.pointerId;origin={x:e.clientX,y:e.clientY};const st=$('stick');st.hidden=false;st.style.left=origin.x+'px';st.style.top=origin.y+'px';$('knob').style.transform=''}
+  else if(lookId===null){lookId=e.pointerId;lx=e.clientX;ly=e.clientY}
+  else return;
+  cv.setPointerCapture(e.pointerId)});
+cv.addEventListener('pointermove',e=>{
+  if(e.pointerId===pid){let x=e.clientX-origin.x,y=e.clientY-origin.y;const l=Math.hypot(x,y),m=50;if(l>m){x*=m/l;y*=m/l}joy={x:x/m,y:-y/m};$('knob').style.transform=`translate(${x}px,${y}px)`}
+  if(e.pointerId===lookId){yaw-=(e.clientX-lx)*.008;pitch=Math.max(-9,Math.min(16,pitch+(e.clientY-ly)*.06));lx=e.clientX;ly=e.clientY;dragT=1.5}});
+const end=e=>{if(e.pointerId===pid){pid=null;joy={x:0,y:0};$('stick').hidden=true}if(e.pointerId===lookId)lookId=null};
+cv.addEventListener('pointerup',end);cv.addEventListener('pointercancel',end);
+addEventListener('keydown',e=>{
+  if(e.code==='Space'||e.code.startsWith('Arrow'))e.preventDefault();
+  if(!e.repeat){if(e.code==='Space')jump();if(e.code==='KeyE'||e.code.startsWith('Shift'))shoot()}
+  keys[e.code]=true});
+addEventListener('keyup',e=>{keys[e.code]=false;if(e.code==='KeyE'||e.code.startsWith('Shift'))release()});
+addEventListener('blur',()=>{for(const k in keys)keys[k]=false;release()});
+const web=$('web');
+web.addEventListener('pointerdown',e=>{web.setPointerCapture(e.pointerId);shoot()});
+web.addEventListener('pointerup',()=>release());web.addEventListener('pointercancel',()=>release());
+web.addEventListener('contextmenu',e=>e.preventDefault());
+$('jump').addEventListener('pointerdown',()=>jump());
+
+/* état : 'floor' (sol ou toit), 'wall' ou 'air' */
+const UP=V(0,1,0);
+let mode='floor', b=null, n=V(0,1,0), heading=V(0,0,-1), pos=V(0,LIFT,8), vel=V(), anchor=null, rope=0, yaw=0, pitch=0, lock=null, walk=0, touch=null;
+/* tant que le joystick garde la même direction après un changement de surface, le mouvement continue dans le même sens */
+const camPos=V(0,8,22), camLook=V(0,2,0);
+const fwd=()=>V(-Math.sin(yaw),0,-Math.cos(yaw)), right=()=>V(Math.cos(yaw),0,-Math.sin(yaw));
+const hide=()=>{$('msg').textContent=''};
+function input(){
+  let x=joy.x+((keys.ArrowRight||keys.KeyD)?1:0)-((keys.ArrowLeft||keys.KeyA)?1:0);
+  let y=joy.y+((keys.ArrowUp||keys.KeyW)?1:0)-((keys.ArrowDown||keys.KeyS)?1:0);
+  const l=Math.hypot(x,y);if(l>1){x/=l;y/=l}
+  return {x,y,l:Math.min(1,l)};
+}
+function jump(){
+  if(mode==='air')return;
+  const i=input();hide();
+  if(mode==='wall'){const t=V(n.z,0,-n.x);vel=n.clone().multiplyScalar(10).addScaledVector(t,i.x*9);vel.y=12}
+  else{vel=fwd().multiplyScalar(i.y*10).addScaledVector(right(),i.x*10);vel.y=15}
+  mode='air';b=null;lock=null;
+}
+/* point d'accroche : la façade la plus proche d'une cible devant et au-dessus */
+function findAnchor(){
+  const goal=pos.clone().addScaledVector(fwd(),20);goal.y+=24;
+  let best=null,score=1e9;
+  for(const o of B){
+    if(o.h<pos.y+4)continue;
+    const q=V(Math.max(o.x-o.hw,Math.min(o.x+o.hw,goal.x)),Math.max(pos.y+4,Math.min(o.h,goal.y)),Math.max(o.z-o.hd,Math.min(o.z+o.hd,goal.z)));
+    const d=q.distanceTo(goal);
+    if(d<score&&q.distanceTo(pos)<75){score=d;best=q}
+  }
+  return best||goal; /* au-dessus de tous les toits : la toile s'accroche au ciel */
+}
+function shoot(){
+  if(anchor)return;
+  anchor=findAnchor();hide();lock=null;
+  rope=anchor.distanceTo(pos);
+  if(mode!=='air'){
+    vel=mode==='wall'?n.clone().multiplyScalar(9):fwd().multiplyScalar(8);
+    vel.y=13;mode='air';b=null;
+  }
+}
+function release(){
+  if(!anchor)return;
+  anchor=null;
+  if(mode!=='air')return;
+  if(touch&&pos.y>LIFT+.5)toWall(touch.o,touch.nx,touch.nz); /* lâcher contre une façade = s'y agripper */
+  else{vel.y+=6;vel.multiplyScalar(1.08)}
+}
+function toWall(o,nx,nz){
+  mode='wall';b=o;n=V(nx,0,nz);anchor=null;vel=V();
+  if(nx)pos.x=o.x+nx*(o.hw+LIFT);else pos.z=o.z+nz*(o.hd+LIFT);
+}
+function toFloor(o){mode='floor';b=o;n=V(0,1,0);anchor=null;vel=V();pos.y=(o?o.h:0)+LIFT}
+const inside=o=>Math.abs(pos.x-o.x)<o.hw+LIFT-.001&&Math.abs(pos.z-o.z)<o.hd+LIFT-.001&&pos.y<o.h+LIFT-.001;
+/* par quel côté est-on entré dans le bâtiment o, venant de prev ? */
+function side(o,prev){
+  const ox=Math.abs(prev.x-o.x)-(o.hw+LIFT), oz=Math.abs(prev.z-o.z)-(o.hd+LIFT);
+  const px=Math.abs(pos.x-o.x)-(o.hw+LIFT), pz=Math.abs(pos.z-o.z)-(o.hd+LIFT);
+  const useX=(ox>-.01||oz>-.01)?ox>oz:px>pz;
+  return useX?[Math.sign(prev.x-o.x)||1,0]:[0,Math.sign(prev.z-o.z)||1];
+}
+function step(dt){
+  const i=input();
+  if(lock&&(i.l<.1||(i.x*lock.x+i.y*lock.y)/i.l/Math.hypot(lock.x,lock.y)<.7))lock=null;
+  const moving=i.l>.1;
+  if(moving)hide();
+  if(mode==='floor'){
+    if(moving){
+      const d=lock&&lock.dir?lock.dir.clone().multiplyScalar(i.l):fwd().multiplyScalar(i.y).addScaledVector(right(),i.x);
+      const prev=pos.clone();pos.addScaledVector(d,dt*11);heading=d.normalize();walk+=dt*12*i.l;
+      if(b){ /* toit : passer le bord fait descendre sur la façade */
+        const dx=pos.x-b.x,dz=pos.z-b.z,ex=Math.abs(dx)-(b.hw+LIFT),ez=Math.abs(dz)-(b.hd+LIFT);
+        if(ex>0||ez>0){const o=b;pos.y=o.h+LIFT-.05;ex>ez?toWall(o,Math.sign(dx),0):toWall(o,0,Math.sign(dz));lock={x:i.x,y:i.y,climb:-1}}
+      }else{
+        for(const o of B)if(inside(o)){const[nx,nz]=side(o,prev);toWall(o,nx,nz);lock={x:i.x,y:i.y,climb:1};break}
+      }
+    }
+  }else if(mode==='wall'){
+    if(moving){
+      const t=V(n.z,0,-n.x), u=lock?0:i.x, v=lock?lock.climb*i.l:i.y;
+      pos.addScaledVector(t,u*dt*9);pos.y+=v*dt*11;walk+=dt*12*i.l;
+      const halfT=(n.x?b.hd:b.hw)+LIFT, halfN=(n.x?b.hw:b.hd)+LIFT;
+      const off=(pos.x-b.x)*t.x+(pos.z-b.z)*t.z;
+      if(Math.abs(off)>halfT){ /* tourner au coin */
+        const s=Math.sign(off), extra=Math.abs(off)-halfT, nn=t.clone().multiplyScalar(s);
+        pos.x=b.x+nn.x*halfT+n.x*(halfN-extra);pos.z=b.z+nn.z*halfT+n.z*(halfN-extra);n=nn;
+      }
+      if(pos.y>b.h+LIFT){const o=b;heading=n.clone().multiplyScalar(-1);pos.addScaledVector(n,-LIFT-.3);toFloor(o);lock={x:i.x,y:i.y,dir:heading.clone()}}
+      else if(pos.y<LIFT&&v<0){heading=n.clone();pos.addScaledVector(n,.1);toFloor(null);lock={x:i.x,y:i.y,dir:heading.clone()}}
+      else pos.y=Math.max(LIFT,pos.y);
+    }
+  }else{
+    const prev=pos.clone();touch=null;
+    if(anchor){const rt=right();vel.addScaledVector(fwd(),9*dt).addScaledVector(rt,-vel.dot(rt)*1.2*dt)}
+    vel.y-=28*dt;
+    vel.addScaledVector(fwd(),i.y*14*dt).addScaledVector(right(),i.x*14*dt);
+    if(anchor&&vel.length()<34)vel.multiplyScalar(1+.25*dt);
+    if(vel.length()>45)vel.normalize().multiplyScalar(45);
+    pos.addScaledVector(vel,dt);
+    if(anchor){ /* pendule : la toile retient l'araignée et se raccourcit */
+      const short=Math.max(6,anchor.y-LIFT-4);
+      if(rope>short)rope=Math.max(short,rope-16*dt);else rope=Math.max(5,rope-2*dt);
+      const d=pos.clone().sub(anchor),l=d.length();
+      if(l>rope){d.normalize();pos.copy(anchor).addScaledVector(d,rope);const out=vel.dot(d);if(out>0)vel.addScaledVector(d,-out)}
+    }
+    if(Math.hypot(vel.x,vel.z)>2)heading=V(vel.x,0,vel.z).normalize();
+    for(const o of B)if(inside(o)){
+      if(prev.y>=o.h+LIFT-.05){if(anchor){pos.y=o.h+LIFT;vel.y=Math.max(0,vel.y)}else toFloor(o)}
+      else{
+        const[nx,nz]=side(o,prev);
+        if(!anchor)toWall(o,nx,nz);
+        else{ /* en balancement, on rebondit le long de la façade */
+          if(nx){pos.x=o.x+nx*(o.hw+LIFT);if(vel.x*nx<0)vel.x=0}else{pos.z=o.z+nz*(o.hd+LIFT);if(vel.z*nz<0)vel.z=0}
+          touch={o,nx,nz};
+        }
+      }
+      break;
+    }
+    if(mode==='air'&&pos.y<=LIFT){if(anchor){pos.y=LIFT;vel.y=Math.max(0,vel.y)}else toFloor(null)}
+  }
+  pos.x=Math.max(-LIMIT,Math.min(LIMIT,pos.x));pos.z=Math.max(-LIMIT,Math.min(LIMIT,pos.z));
+  return moving&&mode!=='air';
+}
+/* pattes : les pieds se plient sur les arêtes du bâtiment */
+function footPoint(sx,sy,r,f,lift){
+  const p=pos.clone().addScaledVector(r,sx*S).addScaledVector(f,sy*S).addScaledVector(n,-LIFT+.06+lift);
+  if(mode==='wall'){
+    const t=V(n.z,0,-n.x),half=n.x?b.hd:b.hw,off=(p.x-b.x)*t.x+(p.z-b.z)*t.z,e=Math.abs(off)-half;
+    if(e>0){p.addScaledVector(t,-Math.sign(off)*e).addScaledVector(n,-e)}
+    if(p.y>b.h){const u=p.y-b.h;p.y=b.h;p.addScaledVector(n,-u)}
+    if(p.y<0){const u=-p.y;p.y=0;p.addScaledVector(n,u)}
+  }
+  return p;
+}
+/* la caméra se rapproche si un bâtiment la cache */
+function clearView(from,to){
+  const d=to.clone().sub(from);let t=1;
+  for(const o of B){
+    let lo=0,hi=1;
+    for(const[k,a,z]of[['x',o.x-o.hw-.4,o.x+o.hw+.4],['y',-1,o.h+.4],['z',o.z-o.hd-.4,o.z+o.hd+.4]]){
+      if(Math.abs(d[k])<1e-6){if(from[k]<a||from[k]>z){lo=2;break}continue}
+      let p=(a-from[k])/d[k],q=(z-from[k])/d[k];if(p>q){const w=p;p=q;q=w}
+      lo=Math.max(lo,p);hi=Math.min(hi,q);
+    }
+    if(lo<=hi&&lo>0&&lo<t)t=lo;
+  }
+  return from.clone().addScaledVector(d,Math.max(.12,t*.94));
+}
+const turnTo=(a,b2,k)=>a+Math.atan2(Math.sin(b2-a),Math.cos(b2-a))*k;
+let first=true;
+function draw(dt){
+  const moving=step(dt);
+  dragT=Math.max(0,dragT-dt);
+  /* orientation */
+  let f,out;
+  if(mode==='wall'){f=UP.clone();out=n.clone()}
+  else{out=UP.clone();f=heading.clone()}
+  if(mode==='air'){const tilt=Math.max(-.7,Math.min(.7,vel.y*.035));f.y=tilt;f.normalize();out=UP.clone().addScaledVector(f,-f.dot(UP)).normalize()}
+  const r=f.clone().cross(out).normalize();
+  const q=new T.Quaternion().setFromRotationMatrix(new T.Matrix4().makeBasis(r,f,out));
+  first?spider.quaternion.copy(q):spider.quaternion.slerp(q,1-Math.exp(-dt*14));
+  spider.position.copy(pos);spider.updateMatrixWorld();
+  /* pattes */
+  for(const g of legs){
+    const sw=moving?Math.sin(walk+g.phase)*.55:0, up=moving?Math.max(0,Math.cos(walk+g.phase))*.4:0;
+    const hip=spider.localToWorld(g.hip.clone());
+    let foot,knee;
+    if(mode==='air'){
+      foot=spider.localToWorld(V(g.fx*.85,g.fy*.95-.6,-1));
+      knee=spider.localToWorld(V(g.fx*.65,g.fy*.45,.7));
+    }else{
+      foot=footPoint(g.fx,g.fy+sw,r,f,up);
+      knee=footPoint(g.fx*.62,g.fy*.55+sw*.5,r,f,LIFT+.55+up*.5);
+    }
+    bone(g.a,hip,knee,.055);bone(g.b,knee,foot,.04);
+    g.h.position.copy(hip);g.h.scale.setScalar(.11);g.k.position.copy(knee);g.k.scale.setScalar(.1);g.f.position.copy(foot);g.f.scale.setScalar(.08);
+  }
+  thread.visible=splat.visible=!!anchor;
+  if(anchor){bone(thread,spider.localToWorld(V(0,1.3,.9)),anchor,.06);splat.position.copy(anchor);splat.scale.setScalar(.35)}
+  /* caméra */
+  if(dragT<=0){
+    if(mode==='wall')yaw=turnTo(yaw,Math.atan2(n.x,n.z),1-Math.exp(-dt*5));
+    else if(mode==='air'&&fwd().dot(heading)>.2)yaw=turnTo(yaw,Math.atan2(-heading.x,-heading.z),1-Math.exp(-dt*1.6));
+  }
+  const tall=cam.aspect<1, dist=tall?12:9;
+  const rise=(mode==='wall'?-5.5:mode==='air'?3:5.5)+pitch, aim=mode==='wall'?2.6:mode==='air'?1.5:1;
+  const want=pos.clone().addScaledVector(fwd(),-dist);want.y=Math.max(.7,pos.y+rise);
+  const eye=clearView(pos,want), look=pos.clone();look.y+=aim;
+  const k=first?1:1-Math.exp(-dt*9);
+  camPos.lerp(eye,k);camLook.lerp(look,first?1:1-Math.exp(-dt*14));
+  cam.position.copy(camPos);cam.lookAt(camLook);
+  sky.position.copy(camPos);
+  sun.target.position.copy(pos);sun.position.set(pos.x+14,pos.y+24,pos.z+18);
+  $('alt').textContent=Math.round(Math.max(0,pos.y-LIFT)*1.5)+' m';
+  $('info').textContent=anchor?'En balancement':mode==='wall'?'Sur le mur':mode==='air'?'En l\'air':b?'Sur le toit':'Au sol';
+  first=false;
+  renderer.render(scene,cam);
+}
+function resize(){renderer.setSize(innerWidth,innerHeight,false);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+let last=performance.now();
+renderer.setAnimationLoop(now=>{const dt=Math.min(.033,Math.max(0,(now-last)/1000));last=now;draw(dt)});
+})();
+</script>
+</body>
+</html>
